@@ -78,6 +78,17 @@ func _run() -> void:
 		_fail("Incorrect debug startup or asset catalog")
 		return
 	var expected_windows := 50 if installer.windows_ready else 0
+	if puzzles.previous_level_button.get_index() + 1 != puzzles.next_level_button.get_index():
+		_fail("Expected Previous level immediately to the left of Next level")
+		return
+	puzzles.next_level_button.pressed.emit()
+	if puzzles.runner.puzzle.source_name != "CAKE2.LEV":
+		_fail("Next level did not advance to CAKE2")
+		return
+	puzzles.previous_level_button.pressed.emit()
+	if puzzles.runner.puzzle.source_name != "CAKE1.LEV":
+		_fail("Previous level did not return to CAKE1")
+		return
 	if puzzles.levels.size() != 100 + expected_windows or puzzles.levels.count("PLAY1.H2H") != int(installer.windows_ready):
 		_fail("Expected the 100 DOS puzzles plus the installed Windows solo series")
 		return

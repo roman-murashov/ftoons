@@ -271,37 +271,67 @@ func can_edit_part(_index: int) -> bool:
 	return true
 
 func begin_native_resize(index: int, side: String, limits: Dictionary) -> void:
+	if runner == null or grab_active or index < 0 or index >= runner.state.parts.size(): return
+	var p := runner.state.parts[index]
+	match side:
+		"left", "right":
+			if not p.flags08 & 0x80: return
+		"top", "bottom":
+			if not p.flags08 & 0x100 or (side == "top" and p.part_type == 40): return
+		_: return
 	_begin_grab(index)
 	if grab_index!=index: return
 	native_grab=true
 	resize_side=side
-	var p:=runner.state.parts[index]
 	resize_start=Rect2i(RopePhysics.xy(p),Vector2i(p.width,p.height))
 	resize_limits=limits
 	changed.emit()
 
 func _resize_native(pointer: Vector2i) -> void:
-	var p:=runner.state.parts[grab_index]
-	var pos:=resize_start.position
-	var size:=resize_start.size
-	var snap:=DosRules.drag_position(pointer,Vector2i.ZERO,false)
-	if resize_side=="right": size.x=clampi(snap.x+16-pos.x,int(resize_limits.min_width),int(resize_limits.max_width))
-	elif resize_side=="left":
-		size.x=clampi(resize_start.end.x-snap.x,int(resize_limits.min_width),int(resize_limits.max_width))
-		pos.x=resize_start.end.x-size.x
-	elif resize_side=="bottom": size.y=clampi(snap.y+16-pos.y,int(resize_limits.min_height),int(resize_limits.max_height))
-	elif resize_side=="top":
-		size.y=clampi(resize_start.end.y-snap.y,int(resize_limits.min_height),int(resize_limits.max_height))
-		pos.y=resize_start.end.y-size.y
+	var p := runner.state.parts[grab_index]
+	var horizontal := resize_side in ["left","right"]
+	var axis := 0 if horizontal else 1
+	var move_origin := resize_side in ["left","top"]
+	var minimum := int(resize_limits.min_width if horizontal else resize_limits.min_height)
+	var maximum := int(resize_limits.max_width if horizontal else resize_limits.max_height)
+	# Measure from the fixed edge so a gadget placed between grid lines in Puzzles
+	# still selects a legal DOS constructor. Both handles include the cursor's cell.
+	var length := ((pointer[axis] - resize_start.position[axis]) & ~15) + 16
+	if move_origin:
+		length = (resize_start.end[axis] - pointer[axis] + 15) & ~15
+	length = clampi(length,minimum,maximum)
+	var step := 16
+	if p.part_type == 40:
+		step = 65
+		length = 26 + step * clampi(roundi(float(length - 26) / step),1,5)
+	# DOS 2F9C:2A9B backs off one section at a time when the new edge is obstructed.
+	while length >= minimum:
+		var pos := resize_start.position
+		var size := resize_start.size
+		size[axis] = length
+		if move_origin: pos[axis] = resize_start.end[axis] - length
+		if p.part_type in [26,27,28,29,82,83]: size[1 - axis] = 16
+		_apply_resize_extent(p,pos,size)
+		placement_invalid = _resize_blocked()
+		if not placement_invalid: break
+		length -= step
+	if length < minimum:
+		runner.state = grab_backup.clone()
+		placement_invalid = _resize_blocked()
+	status = "Resize blocked." if placement_invalid else "Click to finish resizing; right-click cancels."
+
+func _resize_blocked() -> bool:
+	return (DosRules.blocked(runner,grab_index)
+		or not RopeEditor.movement_error(runner,grab_index).is_empty()
+		or not belt_editor.movement_error(runner.state,grab_index).is_empty())
+
+func _apply_resize_extent(p: SimulationState.SimPart, pos: Vector2i, size: Vector2i) -> void:
 	if p.part_type in [26,27,28,29,82,83]:
-		if resize_side in ["left","right"]: size.y=16
-		else: size.x=16
 		p.reaction_data.erase("wall_frame_extent")
 	if p.part_type==40:
-		var sections:=clampi(roundi(float(size.y-26)/65.0),1,5)
-		size.y=26+65*sections
-		p.settings=sections<<4
+		p.settings=((size.y-26)/65)<<4
 		p.authored_settings=p.settings
+		p.reaction_data["construction_settings"]=p.settings
 	p.x_fixed=pos.x<<SimulationRunner.FIXED_SHIFT
 	p.y_fixed=pos.y<<SimulationRunner.FIXED_SHIFT
 	p.previous_position=pos
@@ -315,8 +345,7 @@ func _resize_native(pointer: Vector2i) -> void:
 	if p.part_type in [47,48,49,50,51,84]:
 		runner.set_native_construction_selector(p.index,p.appearance,"7AFA:0078 incline resize construction")
 	RopeEditor.refresh_connected(runner,grab_index)
-	placement_invalid=DosRules.blocked(runner,grab_index) or not RopeEditor.movement_error(runner,grab_index).is_empty() or not belt_editor.movement_error(runner.state,grab_index).is_empty()
-	status="Resize blocked." if placement_invalid else "Click to finish resizing; right-click cancels."
+	BeltConnections.refresh(runner.state,grab_index)
 
 func take_native(index: int) -> void:
 	take(index)
@@ -790,22 +819,58 @@ func _rotate_selected() -> void:
 	_apply_transform(int(current.get("rotation", 0)) + 1, bool(current.get("flip_x", false)), bool(current.get("flip_y", false)))
 
 func _flip_x_selected() -> void:
-	if runner == null or selected_index < 0:
-		return
-	var current := runner.transform(selected_index)
-	_apply_transform(int(current.get("rotation", 0)), not bool(current.get("flip_x", false)), bool(current.get("flip_y", false)))
+	flip_selected(1)
 
 func _flip_y_selected() -> void:
-	if runner == null or selected_index < 0:
+	flip_selected(2)
+
+## Both presentations invoke the original construction tool where the gadget
+## has a special callback. The other axes retain the editor's geometric flip.
+func flip_selected(axis: int) -> void:
+	if runner == null or selected_index < 0 or selected_index >= runner.state.parts.size():
 		return
-	var current := runner.transform(selected_index)
-	_apply_transform(int(current.get("rotation", 0)), bool(current.get("flip_x", false)), not bool(current.get("flip_y", false)))
+	if axis not in [1, 2] or _flip_native_selected(axis):
+		return
+	var part := runner.state.parts[selected_index]
+	_apply_transform(part.rotation, part.flip_x != (axis == 1), part.flip_y != (axis == 2))
+
+## Evaluate the exact click on a private construction state. Hovering must not
+## spend a Head-2-Head action or replace the state referenced by either canvas.
+func can_flip_gadget(index: int, axis: int) -> bool:
+	if axis not in [1, 2] or not authoring_available() or not can_edit_part(index) or index < 0 or index >= runner.state.parts.size():
+		return false
+	var part := runner.state.parts[index]
+	var capability := 0x400 if axis == 1 else 0x200
+	if not part.active or not part.placed or part.flags0a & 0x40 or not (part.flags & capability):
+		return false
+	var original := runner.state
+	var trial := original.clone()
+	var previous_selection := selected_index
+	var previous_status := status
+	var previous_probing := probing_transform
+	runner.state = trial
+	selected_index = index
+	probing_transform = true
+	flip_selected(axis)
+	# A failed Rope/Belt edit restores a snapshot inside the transform handler.
+	var allowed := runner.state == trial and not DosRules.blocked(runner, index)
+	runner.state = original
+	selected_index = previous_selection
+	status = previous_status
+	probing_transform = previous_probing
+	return allowed
 
 func _flip_native_selected(axis: int) -> bool:
+	if runner == null or selected_index < 0 or selected_index >= runner.state.parts.size(): return false
 	if not can_edit_part(selected_index): return true
-	if selected_index>=runner.state.parts.size(): return false
 	var p:=runner.state.parts[selected_index]
-	if p.part_type not in [3,41,63] or (p.part_type in [3,41] and axis!=1): return false
+	match axis:
+		1:
+			if p.part_type not in [3,38,39,41,63]: return false
+		2:
+			if p.part_type not in [2,15,63]: return false
+		_:
+			return false
 	if play_backup!=null or runner.state.running or (not p.placed and grab_index<0): return true
 	if (is_editor() and p.flags0a&0x40) or (not p.definition.is_in_parts_bin() and not is_editor()):
 		status="This part is pinned to the level."

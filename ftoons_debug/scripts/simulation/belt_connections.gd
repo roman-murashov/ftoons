@@ -24,7 +24,16 @@ static func initialize(state: SimulationState) -> void:
 		if ends[0] < 0 or ends[1] < 0 or ends[0] >= state.parts.size() or ends[1] >= state.parts.size(): continue
 		if not state.parts[ends[0]].placed or not state.parts[ends[1]].placed: continue
 		state.belts.append({"owner":owner.index,"ends":ends.duplicate()})
+	sync_attachment_flags(state)
 	refresh(state)
+
+## The two endpoints of a complete belt carry +08 bit 2, including when
+## loaded from older saves where moving a gadget erased that bit.
+static func sync_attachment_flags(state: SimulationState) -> void:
+	for p in state.parts:
+		if p.flags08 & 1: p.flags08 &= ~2
+	for belt in state.belts:
+		for index in belt.ends: state.parts[index].flags08 |= 2
 
 ## 521C runs during setup/editing. 5E43 deliberately does not reconstruct
 ## Belt lines during play, even when a Bobbin's sprite bounds change.
@@ -35,6 +44,8 @@ static func refresh(state: SimulationState, moved: int=-1) -> void:
 static func anchor(p: SimulationState.SimPart) -> Vector2i:
 	var d := p.definition
 	var offset := Vector2i(d.belt_connect_pos_x,d.belt_connect_pos_y)
+	# 60DA:0000 writes the pulley's final coordinates after the flip callback.
+	if p.part_type == 25: offset = Vector2i(2 if p.flip_x else 26,23)
 	# 60F6:0000 rebuilds the motor anchor for its live facing.
 	if p.part_type == 80: offset = Vector2i(22 if p.flip_x else 26,46)
 	if p.part_type == 44: offset = Vector2i(4,2 if p.flip_y else 74)

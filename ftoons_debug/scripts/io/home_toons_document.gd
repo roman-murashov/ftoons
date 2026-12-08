@@ -3,6 +3,7 @@ extends RefCounted
 const FORMAT := "sid-and-al-home-toons"
 const VERSION := 2
 const AuthoredGoals = preload("res://scripts/simulation/authored_goals.gd")
+const NativeState = preload("res://scripts/simulation/native_state_contract.gd")
 const Paths := preload("res://scripts/io/portable_paths.gd")
 const FIELDS := ["part_type","flags_1","flags_2","flags_3","appearance","unknown_10","width_1","height_1","width_2","height_2","pos_x","pos_y","behavior","wire_terminal","belt_connect_pos_x","belt_connect_pos_y","belt_line_distance","rope_1_connect_pos_x","rope_1_connect_pos_y","rope_2_connect_pos_x","rope_2_connect_pos_y","connected_1","connected_2","outlet_plugged_1","outlet_plugged_2","tunnel_partner"]
 const LINKS := ["connected_1","connected_2","outlet_plugged_1","outlet_plugged_2","tunnel_partner"]
@@ -44,7 +45,7 @@ static func factory_row(type_id: int, id: String) -> Dictionary:
 	return row
 
 static func capture(runner: SimulationRunner, include_inventory: bool=false) -> Dictionary:
-	var doc: Dictionary={"format":FORMAT,"version":VERSION,"title":runner.puzzle.title,"goal":runner.puzzle.instructions,
+	var doc: Dictionary={"format":FORMAT,"version":VERSION,"native_flip_controls":true,"title":runner.puzzle.title,"goal":runner.puzzle.instructions,
 		"goals":runner.puzzle.authored_goals.duplicate(true),
 		"music":runner.puzzle.music,"gravity":runner.puzzle.gravity,"pressure":runner.puzzle.pressure,"parts":[],"ropes":[],"belts":[]}
 	if runner.puzzle.construction_context == "campaign" and (runner.puzzle.campaign_goal_index >= 0 or not runner.puzzle.head_to_head_goal.is_empty()):
@@ -62,6 +63,8 @@ static func capture(runner: SimulationRunner, include_inventory: bool=false) -> 
 			"flags_1":p.flags&~0x800,"flags_2":(p.flags08&~0x30)|(0x10 if p.flip_x else 0)|(0x20 if p.flip_y else 0),
 			"flags_3":p.flags0a,"wire_terminal":p.authored_settings,"rotation":p.rotation,
 			"mirror_x":p.editor_mirror_x,"mirror_y":p.editor_mirror_y},true)
+		if p.part_type in [2,38] and p.reaction_data.has(NativeState.SAVED_SELECTOR_KEY):
+			row.saved_selector=int(p.reaction_data[NativeState.SAVED_SELECTOR_KEY])
 		for slot in 4: row[LINKS[slot]]=ids.get(p.links[slot],-1)
 		row.tunnel_partner=ids.get(p.target_part if p.part_type==46 else p.definition.tunnel_partner,-1)
 		# Static attachment offsets must follow the current native facing.
@@ -89,6 +92,20 @@ static func placed_goal_targets(runner: SimulationRunner) -> Dictionary:
 			result[part.definition.goal_id] = part.part_type
 	return result
 
+## Older free-positioned resize gestures could save an intermediate width
+## (e.g. 61), although the DOS incline constructor has four 16-pixel profiles.
+static func recover_incline_width(kind: int, width: int) -> int:
+	if kind in [47,48,49,50,51,84] and width > 16 and width < 64:
+		return ((width + 8) >> 4) << 4
+	return width
+
+## A move/flip used to reset the section nibble while retaining the authored
+## height. Reconcile only heights obtainable from the five construction stops.
+static func recover_thumpulator_settings(height: int, settings: int) -> int:
+	if height < 91 or height > 351 or (height - 26) % 65 != 0:
+		return settings
+	return (settings & ~0xf0) | (((height - 26) / 65) << 4)
+
 func decode(doc: Variant, source: String, editor: bool=true) -> PuzzleDefinition:
 	error="Invalid Home Toons JSON document."
 	if not doc is Dictionary or doc.get("format")!=FORMAT or not _integer(doc.get("version"),1,VERSION): return null
@@ -113,6 +130,9 @@ func decode(doc: Variant, source: String, editor: bool=true) -> PuzzleDefinition
 	result.authored_logical_extents=true
 	result.magic="JSON v%d" % int(doc.version)
 	var allowed:=templates()
+	# Work on a private copy when converting a pre-1.2 counter. A portable
+	# checkpoint may still need the original board to interpret its sparse edits.
+	doc = doc.duplicate(true)
 	var part_ids := {}
 	for row in doc.parts:
 		if not row is Dictionary: return null
@@ -123,6 +143,7 @@ func decode(doc: Variant, source: String, editor: bool=true) -> PuzzleDefinition
 		for key in LINKS:
 			if row[key]<-1 or row[key]>=doc.parts.size(): return null
 		if not _integer(row.get("rotation",0),0,3): return null
+		if row.has("saved_selector") and (int(row.part_type) not in [2,38] or not _integer(row.saved_selector,0,255)): return null
 		var d:=PartDefinition.new()
 		if legacy:
 			result.assign_goal_id(d)
@@ -132,6 +153,36 @@ func decode(doc: Variant, source: String, editor: bool=true) -> PuzzleDefinition
 				error = "Part %d needs a unique id of 1–64 letters, digits, underscores or hyphens." % (result.parts.size() + 1)
 				return null
 			result.assign_goal_id(d, id)
+		# Older ports mirrored this gadget and its contact edges. DOS keeps
+		# those edges fixed and swaps the two sign overlays via setting 4000h.
+		if int(row.part_type) == 39 and bool(row.get("mirror_x", false)):
+			row.flags_2 = int(row.flags_2) ^ 0x10
+			row.wire_terminal = int(row.wire_terminal) ^ 0x4000
+			row.mirror_x = false
+		# Older Y flips on these two gadgets went through the generic mirror.
+		# Canonicalize only the native Y axis; diagnostic X/rotation survive.
+		elif not doc.get("native_flip_controls",false) and int(row.part_type) in [2,15] and bool(row.get("mirror_y",false)):
+			if int(row.part_type)==2:
+				row.flags_2=int(row.flags_2)^0x20
+				row.appearance=int(row.appearance)^4
+				row.saved_selector=int(row.appearance)&4
+			row.mirror_y=false
+		elif not doc.get("native_flip_controls",false) and int(row.part_type) in [36,37]:
+			# Old manual facing changes added a second collision reflection.
+			# flags_2 already carries the actual facing of the actor.
+			row.mirror_x=false
+		var width := recover_incline_width(int(row.part_type), int(row.width_1))
+		if width != int(row.width_1):
+			row.width_1 = width
+			row.width_2 = width
+			row.appearance = (width >> 4) - 1
+		# A genuinely unspecified setting is initialized by the native
+		# constructor. The stale stored height identifies the reset-section bug.
+		if int(row.part_type) == 40 and int(row.wire_terminal) != 0 and int(row.height_2) == 26 + 65 * ((int(row.wire_terminal) >> 4) & 15):
+			var settings := recover_thumpulator_settings(int(row.height_1), int(row.wire_terminal))
+			if settings != int(row.wire_terminal):
+				row.wire_terminal = settings
+				row.height_2 = row.height_1
 		for key in FIELDS: d.set(key,int(row[key]))
 		part_ids[d.goal_id] = d.part_type
 		# Repair early editor JSONs saved without the mover-list flag.
@@ -141,7 +192,9 @@ func decode(doc: Variant, source: String, editor: bool=true) -> PuzzleDefinition
 		d.construction_context=result.construction_context
 		d.campaign_rope_inventory=d.part_type==14 and not (d.flags_3&0x40)
 		result.parts.append(d)
-		result.editor_transforms.append({"rotation":int(row.get("rotation",0)),"mirror_x":bool(row.get("mirror_x",false)),"mirror_y":bool(row.get("mirror_y",false))})
+		var transform: Dictionary={"rotation":int(row.get("rotation",0)),"mirror_x":bool(row.get("mirror_x",false)),"mirror_y":bool(row.get("mirror_y",false))}
+		if row.has("saved_selector"): transform.saved_selector=int(row.saved_selector)
+		result.editor_transforms.append(transform)
 		if d.is_fixed(): result.fixed_parts.append(d)
 		if d.is_moving(): result.moving_parts.append(d)
 		if d.part_type in [36,37,68,69]: result.actor_candidates.append(d)

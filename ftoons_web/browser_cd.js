@@ -1,20 +1,21 @@
-// Keep the player's mixed-mode disc as a local Blob. Only the playing track is
-// exposed to the media decoder, so the whole disc never enters the Godot heap.
+// Full plays a FLAC from the mounted media pack. The import edition
+// plays PCM from the player's saved mixed-mode disc.
 (() => {
     "use strict";
     const sectorBytes = 2352;
+    const bundled = window.ftoonsPackedCD;
     let disc = null;
     let player = null;
     let url = null;
     let volume = 1;
-    const database = new Promise((resolve, reject) => {
+    const database = bundled ? null : new Promise((resolve, reject) => {
         const request = indexedDB.open("ftoons-cd:" + new URL(".", location.href).pathname, 1);
         request.onupgradeneeded = () => request.result.createObjectStore("disc");
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
         request.onblocked = () => reject(new Error("Close other ftoons tabs and retry."));
     });
-    const read = database.then(db => new Promise((resolve, reject) => {
+    const read = database && database.then(db => new Promise((resolve, reject) => {
         const request = db.transaction("disc").objectStore("disc").get("mixed-mode");
         request.onsuccess = () => { disc = request.result || null; resolve(); };
         request.onerror = () => reject(request.error);
@@ -53,6 +54,7 @@
 
     window.ftoonsCD = {
         async store(file, table, done) {
+            if (bundled) { done(""); return; }
             try {
                 await read;
                 const next = { file, starts: JSON.parse(table) };
@@ -69,15 +71,23 @@
                 done("Could not save the CD soundtrack in browser storage. " + e.message);
             }
         },
-        available() { return !!disc; },
+        available() { return !!bundled || !!disc; },
         play(number, failed) {
             stop();
-            if (!disc || number < 2 || number > disc.starts.length) return false;
-            const start = disc.starts[number - 1] * sectorBytes;
-            const end = number < disc.starts.length ? disc.starts[number] * sectorBytes : disc.file.size;
-            const audio = new Audio();
-            const blob = new Blob([wavHeader(end - start), disc.file.slice(start, end)], { type: "audio/wav" });
+            let blob;
+            if (bundled) {
+                const range = bundled[number];
+                if (!range) return false;
+                blob = window.ftoonsReadCDTrack(...range);
+                if (!blob) return false;
+            } else {
+                if (!disc || number < 2 || number > disc.starts.length) return false;
+                const start = disc.starts[number - 1] * sectorBytes;
+                const end = number < disc.starts.length ? disc.starts[number] * sectorBytes : disc.file.size;
+                blob = new Blob([wavHeader(end - start), disc.file.slice(start, end)], { type: "audio/wav" });
+            }
             url = URL.createObjectURL(blob);
+            const audio = new Audio();
             player = audio;
             audio.loop = true;
             audio.volume = volume;

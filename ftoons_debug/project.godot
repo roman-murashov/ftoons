@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="ftoons - Home Toons solo debug"
+config/version="1.4"
 run/main_scene="res://scenes/import_start.tscn"
 config/features=PackedStringArray("4.7")
 

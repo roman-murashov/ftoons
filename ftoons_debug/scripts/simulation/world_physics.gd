@@ -7,6 +7,13 @@ const Kernel = preload("res://scripts/simulation/bearing_physics.gd")
 const Types = preload("res://scripts/simulation/dos_physics_types.gd")
 const Reactions = preload("res://scripts/simulation/special_reactions.gd")
 const PartTransform = preload("res://scripts/simulation/part_transform.gd")
+# Local last vertices from TOONS.EXE's 2F8F:0036, 5D2D:0000 and 611C:0000
+# construction rectangles. The Ladder constructor replaces the bottom Y
+# with the current frame height after every resize.
+const CONSTRUCTION_RECT_END := {
+	15: Vector2i(21, 21), 17: Vector2i(23, 23), 30: Vector2i(20, 37),
+	45: Vector2i(32, 32), 46: Vector2i(47, 47),
+}
 var kernel := Kernel.new()
 var reactions := Reactions.new()
 var data: Dictionary = {}
@@ -100,7 +107,11 @@ static func refresh_timer(p: SimulationState.SimPart) -> void:
 		p.appearance=12-2*(p.settings&255)+int((p.settings&0xf000)!=0)
 
 func native_mirror_flags(p: SimulationState.SimPart) -> int:
-	if p.part_type==40: return 1 # Thumpulator constructor mirrors its pieces.
+	# A native facing change already handles these parts. The two actors
+	# retain their polygon and edge numbering, the Eye-Hook moves its knot,
+	# and the Thumpulator rebuilds its pieces. No extra editor mirror applies.
+	if p.part_type in [36,37,40]: return 1
+	if p.part_type==15: return 2
 	if p.part_type==63: return 2 if p.appearance==0 else 1
 	return int(data.geometry.get(str(p.part_type),{}).get("mirror_flags",0))
 
@@ -174,7 +185,7 @@ func angles(points: Array) -> Array:
 		result.append([int(points[i][0]),int(points[i][1]),(-0x4000-kernel.direction(-dx,dy)) & 65535])
 	return result
 
-func collider(source: PartDefinition, sim: SimulationState.SimPart) -> Dictionary:
+func collider(source: PartDefinition, sim: SimulationState.SimPart, construction: bool = false) -> Dictionary:
 	# Standalone geometry callers can supply only a PartDefinition. Resolve
 	# its logical dimensions before 6212's zero-size sprite fallback runs.
 	# +59/+5B's explicit uninitialized marker distinguishes a standalone
@@ -186,7 +197,7 @@ func collider(source: PartDefinition, sim: SimulationState.SimPart) -> Dictionar
 	var logical_width:=sim.width
 	var logical_height:=sim.height
 	var outline_flip_x: bool=sim.reaction_data.get("outline_flip_x",sim.flip_x)
-	var key := str([sim.part_type,sim.appearance,logical_width,logical_height,sim.flip_x,sim.flip_y,outline_flip_x,sim.rotation,sim.editor_mirror_x,sim.editor_mirror_y,sim.collision_enabled,sim.reaction_data.get("outline_count",-1),sim.constructed_sections,sim.constructed_flip_x,frame,sim.polygon_translation])
+	var key := str([sim.part_type,sim.appearance,logical_width,logical_height,sim.flip_x,sim.flip_y,outline_flip_x,sim.rotation,sim.editor_mirror_x,sim.editor_mirror_y,sim.collision_enabled,sim.reaction_data.get("outline_count",-1),sim.constructed_sections,sim.constructed_flip_x,frame,sim.polygon_translation,construction])
 	if shape_cache.has(key):
 		return shape_cache[key]
 	var meta: Dictionary = data.geometry.get(str(sim.part_type), {})
@@ -194,7 +205,13 @@ func collider(source: PartDefinition, sim: SimulationState.SimPart) -> Dictionar
 	var quality := String(meta.get("source", "unrecovered"))
 	var appearance := maxi(0,int(sim.reaction_data.get("constructed_appearance",sim.appearance)) if sim.part_type==78 else sim.appearance)
 	var variant := -1
-	if kernel.data.incline_types.has(sim.part_type):
+	if construction and sim.appearance==0 and CONSTRUCTION_RECT_END.has(sim.part_type):
+		var end: Vector2i=CONSTRUCTION_RECT_END[sim.part_type]
+		if sim.part_type==45:
+			end.y=frame.size.y if sim.rotation%2==0 else frame.size.x
+		points=[[0,0],[end.x,0],[end.x,end.y],[0,end.y]]
+		quality="original construction rectangle"
+	elif kernel.data.incline_types.has(sim.part_type):
 		points = kernel.data.incline_profiles.get(str(logical_width), []).duplicate(true)
 	elif kernel.data.wall_types.has(sim.part_type) or sim.part_type == 0:
 		var end_x := logical_width - (0 if sim.part_type == 0 else 1)
@@ -229,10 +246,10 @@ func collider(source: PartDefinition, sim: SimulationState.SimPart) -> Dictionar
 		var variants: Array = meta.get("variants", [])
 		if not variants.is_empty():
 			variant = clampi(appearance, 0, variants.size()-1)
-			# 32F3:000B selects the second source in play mode (2000),
-			# irrespective of appearance; the first is the idle/editor polygon.
+			# 32F3:000B selects the first outline only for frame zero
+			# outside Play. Both original outlines are independent of facing.
 			if sim.part_type == 36:
-				variant = mini(1,variants.size()-1)
+				variant = 0 if construction and appearance==0 else mini(1,variants.size()-1)
 			elif sim.part_type == 2:
 				# 7917:0082: plug bits 0/1 don't select collision geometry.
 				variant = 0 if sim.appearance<4 else 1
@@ -365,11 +382,18 @@ func callback(mover: SimulationState.SimPart, target: SimulationState.SimPart, b
 				reactions.sound_effect(balloon,32,"7855:003A")
 			if other.part_type == 63:
 				if other.appearance == 0:
-					var center := (other.y_fixed >> 15) + (other.height >> 1)
-					var balloon_center := (balloon.y_fixed >> 15) + (balloon.height >> 1)
-					pop = (balloon_center < center and body.vy > 0) if not other.flip_y else (center < balloon_center and body.vy < 0)
+					# 7855:00B7 reads current frame height (+4F) and the
+					# Balloon's own velocity, whichever object began contact.
+					var center := (other.y_fixed >> 15) + (other.frame_size.y >> 1)
+					var balloon_center := (balloon.y_fixed >> 15) + (balloon.frame_size.y >> 1)
+					var balloon_vy := Kernel.s16(balloon.vy_fixed >> 6)
+					pop = (balloon_center < center and balloon_vy > 0) if not other.flip_y else (center < balloon_center and balloon_vy < 0)
 				else:
-					pop = (other.x_fixed < balloon.x_fixed) if not other.flip_x else (balloon.x_fixed < other.x_fixed)
+					# 7855:0078 compares integer pixels plus half logical width
+					# (+41). Coincident centers leave the Balloon intact.
+					var pin_center := (other.x_fixed >> 15) + (other.width >> 1)
+					var balloon_center := (balloon.x_fixed >> 15) + (balloon.width >> 1)
+					pop = balloon_center < pin_center if other.flip_x else pin_center < balloon_center
 			elif other.part_type == 64:
 				pop = (balloon.x_fixed >> 15)+(balloon.width >> 1) < (other.x_fixed >> 15)
 			if pop:

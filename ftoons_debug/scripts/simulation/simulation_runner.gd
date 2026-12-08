@@ -108,7 +108,9 @@ func _make_initial_state(place_inventory: bool = false) -> SimulationState:
 		if index<puzzle.editor_transforms.size():
 			var transform: Dictionary=puzzle.editor_transforms[index]
 			part.rotation=int(transform.rotation)
-			part.editor_mirror_x=bool(transform.mirror_x)
+			# Legacy Home Toons saves included an extra horizontal reflection
+			# on Sid and Al. Their saved native facing already controls the art.
+			part.editor_mirror_x=bool(transform.mirror_x) and part.part_type not in [36,37]
 			part.editor_mirror_y=bool(transform.mirror_y)
 		var velocity := WorldPhysics.initial_velocity(part.part_type)
 		part.vx_fixed = velocity.x << DOS_TO_RUNNER_SHIFT
@@ -231,6 +233,16 @@ func _initialize_native_selectors(runtime: SimulationState) -> void:
 			selector=1 if NativeConstructionFrames.initially_connected_to_primary(p.definition,puzzle) else 0
 			provenance="initial active source Rope attachment saved selector"
 		NativeState.seed_selector(p,selector,provenance)
+		# A saved Home Toon can distinguish the programmed/plugged drawing
+		# from +99, which the next Play copies into +0C before reconstruction.
+		if p.part_type in [2,38] and p.index<puzzle.editor_transforms.size():
+			var edit: Dictionary=puzzle.editor_transforms[p.index]
+			if edit.has("saved_selector"):
+				selector=int(edit.saved_selector)
+				NativeState.seed_selector(p,selector,"authored construction selector")
+				if p.part_type==38:
+					p.appearance=p.definition.appearance
+					world_physics.frame_geometry(p)
 		if p.part_type==2: p.state=selector
 
 func set_native_construction_selector(index: int, selector: int, provenance: String, also_latch: bool=false) -> void:
@@ -242,6 +254,39 @@ func set_native_construction_selector(index: int, selector: int, provenance: Str
 func flip_native_construction(index: int, axis: int) -> bool:
 	if state.tick!=0 or index<0 or index>=state.parts.size(): return false
 	var p:=state.parts[index]
+	if p.part_type==2:
+		if axis!=2: return false
+		# 7917:013A commits the socket bank before 7917:0082 adds plug bits.
+		var bank:=4 if p.appearance<4 else 0
+		p.appearance=bank
+		set_native_construction_selector(index,bank,"7917:013A Electric Switch flip",true)
+		NativeConstructionFrames.refresh_switch(p)
+		p.reaction_data["construction_appearance"]=p.appearance
+		world_physics.frame_geometry(p)
+		return true
+	if p.part_type==15:
+		if axis!=2: return false
+		p.flip_y=not p.flip_y
+		p.flags08 ^= 0x20
+		world_physics.frame_geometry(p)
+		return true
+	if p.part_type==38:
+		if axis!=1: return false
+		# 5D67:00A4 recalculates the programmed display, keeping +99 intact.
+		p.flip_x=not p.flip_x
+		p.flags08 ^= 0x10
+		WorldPhysics.refresh_timer(p)
+		p.reaction_data["construction_appearance"]=p.appearance
+		world_physics.frame_geometry(p)
+		return true
+	if p.part_type==39:
+		if axis!=1: return false
+		# 5DB1:0054 exchanges the two counter signs. The housing, the
+		# eight collision edges and their physical output sides stay fixed.
+		p.settings ^= 0x4000
+		p.authored_settings=p.settings
+		p.reaction_data["construction_settings"]=p.settings
+		return true
 	if p.part_type in [3,41]:
 		if axis!=1: return false
 		# 5C75:0180 / 5D96:0054 select another pose. Neither toggles
@@ -492,14 +537,18 @@ func set_transform(part_index: int, position: Vector2i, rotation: int = 0, flip_
 	if uses_world_physics():
 		# Repositioning establishes a fresh drop, including after an off-board run.
 		var source: PartDefinition = part.definition
-		part.flags08 = (source.flags_2 & ~0x30) | (0x10 if flip_x else 0) | (0x20 if flip_y else 0)
+		# The live belt may have been attached or detached since loading.
+		part.flags08 = (source.flags_2 & ~0x32) | (part.flags08 & 2) | (0x10 if flip_x else 0) | (0x20 if flip_y else 0)
 		part.flags0a = source.flags_3
 		part.state = 0
 		part.appearance = NativeConstructionFrames.source_selector(source)
 		part.state = int(native_fields.get(NativeState.LATCHED_STATE_KEY,part.appearance)) if part.part_type == 2 else part.state
 		var mirrors:=world_physics.native_mirror_flags(part)
-		part.editor_mirror_x=(flip_x!=source.initial_flip_x()) and (mirrors&1)==0
-		part.editor_mirror_y=(flip_y!=source.initial_flip_y()) and (mirrors&2)==0
+		var authored_transform: Dictionary=puzzle.editor_transforms[part_index] if part_index<puzzle.editor_transforms.size() else {}
+		# Moving an authored diagnostic transform starts from the saved
+		# reflection. A later unsupported-axis flip toggles that reflection.
+		part.editor_mirror_x=bool(authored_transform.get("mirror_x",false)) != ((flip_x!=source.initial_flip_x()) and (mirrors&1)==0)
+		part.editor_mirror_y=bool(authored_transform.get("mirror_y",false)) != ((flip_y!=source.initial_flip_y()) and (mirrors&2)==0)
 		part.animation_tick = 0
 		part.triggered = false
 		var velocity := WorldPhysics.initial_velocity(part.part_type)

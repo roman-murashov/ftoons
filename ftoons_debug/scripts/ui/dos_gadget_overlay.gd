@@ -76,22 +76,8 @@ func _process(delta: float) -> void:
 	if eligible(selected) and not c.grab_active:
 		host.cursor_index=2
 		if tools_dirty:
-			flip_allowed.clear()
-			var backup: SimulationState=c.runner.state.clone()
-			var previous: int=c.selected_index
-			var old_status: String=c.status
-			c.selected_index=selected
-			c.probing_transform=true
-			for action in ["flip_x","flip_y"]:
-				c.call("_flip_x_selected" if action=="flip_x" else "_flip_y_selected")
-				flip_allowed[action]=not Rules.blocked(c.runner,selected)
-				c.runner.state=backup.clone()
-			c.runner.state=backup
-			c.probing_transform=false
-			c.selected_index=previous
-			c.status=old_status
-			# Trial transforms replace state, so both presentations must rebind.
-			c.changed.emit()
+			flip_allowed["flip_x"] = c.can_flip_gadget(selected, 1)
+			flip_allowed["flip_y"] = c.can_flip_gadget(selected, 2)
 			tools_dirty=false
 	advance_animation(delta,c.grab_active)
 	queue_redraw()
@@ -151,7 +137,7 @@ func _draw() -> void:
 		tool("left",Vector2(box.position.x-37,box.get_center().y-16),6)
 		tool("right",Vector2(box.end.x+2,box.get_center().y-16),6)
 	if p.part_type in [26,27,28,29,82,83,40,45] and p.flags08&0x100:
-		tool("top",Vector2(box.get_center().x-16,box.position.y-37),7)
+		if p.part_type != 40: tool("top",Vector2(box.get_center().x-16,box.position.y-37),7)
 		tool("bottom",Vector2(box.get_center().x-16,box.end.y+2),7)
 
 func strip(rect: Rect2, frame: int, vertical: bool) -> void:
@@ -208,13 +194,11 @@ func _input(event: InputEvent) -> void:
 				c.begin_native_resize(selected,action,type_rows[c.runner.state.parts[selected].part_type].size_limits)
 				get_viewport().set_input_as_handled()
 				return
-			var backup: SimulationState=c.runner.state.clone()
-			c.selected_index=selected
-			var native_handled: bool=c.call("_flip_native_selected",1 if action=="flip_x" else 2)
-			if not native_handled:
-				c.call("_flip_x_selected" if action=="flip_x" else "_flip_y_selected")
-			if Rules.blocked(c.runner,selected):
-				c.runner.state=backup
+			var axis := 1 if action == "flip_x" else 2
+			if c.can_flip_gadget(selected, axis):
+				c.selected_index=selected
+				c.flip_selected(axis)
+			else:
 				c.status="Flip refused: another gadget blocks this position."
 			c.changed.emit()
 			get_viewport().set_input_as_handled()

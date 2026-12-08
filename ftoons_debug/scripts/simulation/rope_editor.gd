@@ -210,13 +210,13 @@ static func movement_error(host: SimulationRunner, moved: int) -> String:
 	if not attached: return ""
 	# 2F9C:2431 -> 1000:3C9F: refuse an attached gadget overlapping a solid.
 	var p:=host.state.parts[moved]
-	var shape:=host.world_physics.collider(p.definition,p)
+	var shape:=host.world_physics.collider(p.definition,p,true)
 	var polygon:=PackedVector2Array()
 	for v in shape.points: polygon.append(Vector2(v[0],v[1])+Vector2(RopePhysics.xy(p)))
 	if polygon.size()<3: return ""
 	for other in host.state.parts:
 		if other.index==moved or not other.active or not other.placed or other.flags08&0x2000: continue
-		var other_shape:=host.world_physics.collider(other.definition,other)
+		var other_shape:=host.world_physics.collider(other.definition,other,true)
 		var other_polygon:=PackedVector2Array()
 		for v in other_shape.points: other_polygon.append(Vector2(v[0],v[1])+Vector2(RopePhysics.xy(other)))
 		if other_polygon.size()>=3 and not Geometry2D.intersect_polygons(polygon,other_polygon).is_empty():

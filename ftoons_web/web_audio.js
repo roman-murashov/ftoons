@@ -207,10 +207,13 @@
     load:async bytes=>{module=await WebAssembly.compile(bytes);},
   };
   if(typeof document!=="undefined") {
-    const wasm=new URL("ftoons_audio.wasm",document.currentScript.src);
-    fetch(wasm).then(response=>{
+    const script = document.currentScript;
+    const embedded = script.dataset.ftoonsDecoder;
+    const bytes = embedded ? Promise.resolve(from64(embedded)) : fetch(new URL("ftoons_audio.wasm", script.src)).then(response=>{
       requireValue(response.ok,"Cannot load the WebAssembly audio decoder ("+response.status+")");
       return response.arrayBuffer();
-    }).then(bytes=>api.load(bytes)).catch(error=>{lastError=String(error);console.error(lastError);});
+    });
+    delete script.dataset.ftoonsDecoder;
+    bytes.then(data=>api.load(data)).catch(error=>{lastError=String(error);console.error(lastError);});
   }
 })();

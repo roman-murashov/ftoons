@@ -12,9 +12,11 @@ Extract the whole ZIP into a writable folder on 64-bit Windows and double-click 
 
 The upper-left corner has the display size, graphics, and intro video buttons, with the goal-screen checkbox beneath them. The upper-right corner has the music source and power buttons. Music starts **OFF** (red) and changes to **ON** (green) when enabled. The stage stays centered in either display mode. The lower-left corner shows the graphics status above the music status.
 
+Use **1:1** for the original 640×400 stage or choose a preset, **Fullscreen**, or **Custom** from the resolution dropdown. Custom accepts a width and height in pixels. The game remembers the selection and fits the stage to the available space.
+
 Use the in-game remote control and its **Piggy Bank** load arrow to choose puzzles. **Home Toons**, the fifth category, lists your saved puzzles and, after importing Windows data, the 50 Head-2-head puzzles for solo play.
 
-**Next level** and **Previous level** at the bottom right open adjacent puzzles in list order. Save your arrangement before navigating if you want to return to it later.
+**Previous level** and **Next level** at the bottom right open adjacent puzzles in list order. Save your arrangement before navigating if you want to return to it later.
 
 **Save game** creates a new `.ftsave` file each time, labeled with the level and time. **Load game** opens the `saves/` folder and restores the selected puzzle in construction mode with the same gadget placement and remaining inventory. Saving during Play captures the arrangement you launched. Finish or cancel a placement before saving. In the Home Toons editor, use the Piggy Bank to save the authored puzzle itself.
 

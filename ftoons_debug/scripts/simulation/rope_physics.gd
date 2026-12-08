@@ -15,6 +15,9 @@ static func refresh_anchors(p: SimulationState.SimPart, tables: ReactionTables) 
 	match p.part_type:
 		3:
 			points=TEETER_ANCHORS[clampi(p.appearance,0,2)].duplicate()
+		15:
+			# 7932:0000 writes the knot coordinates explicitly in each facing.
+			points=[Vector2i(11,13 if p.flip_y!=p.editor_mirror_y else 7),Vector2i.ZERO]
 		20:
 			# 7977:0000: trigger follows the firing frame, including native X flip.
 			var frame:=clampi(p.appearance,0,4)

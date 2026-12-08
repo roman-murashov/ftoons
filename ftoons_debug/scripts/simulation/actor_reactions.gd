@@ -48,11 +48,21 @@ func contact(e, a: SimulationState.SimPart, o: SimulationState.SimPart, body) ->
 	if current in [0x3f96,0x21d]:
 		if a.appearance == (0xd8 if sid else 0x117):
 			a.trigger_state = -1
-			var harmful := (o.part_type==18 and o.appearance!=o.previous_appearance) or o.part_type==16
-			if o.part_type==63:
-				harmful = (ac.y<oc.y if not o.flip_y else ac.y>oc.y) if o.appearance==0 else (ac.x>oc.x if not o.flip_x else ac.x<oc.x)
-			elif o.part_type==64:
-				harmful = ac.x<oc.x if not o.flip_x else ac.x>oc.x
+			# The two DOS Bubble Gum contact tables (32F3:0809 and 32F3:445B)
+			# share these four hazards during the actor's vulnerable frame.
+			var harmful := false
+			match o.part_type:
+				16: # Scissors
+					harmful = ac.x > oc.x if o.flip_x else ac.x < oc.x
+				18: # Gears
+					harmful = o.appearance != o.previous_appearance
+				21: # Pistol projectile
+					harmful = true
+				63: # Hat Pin
+					if o.appearance == 0:
+						harmful = ac.y > oc.y if o.flip_y else ac.y < oc.y
+					else:
+						harmful = ac.x < oc.x if o.flip_x else ac.x > oc.x
 			if harmful:
 				e.request(a,0x35 if sid else 0x39,"protected-state contact",o)
 		return
@@ -216,7 +226,11 @@ func _hat_pin(e,a,o,ac: Vector2i,oc: Vector2i,sid: bool,incoming_y: int) -> void
 				e.request(a,(0x25 if o.flip_y else 0x24) if sid else (0x24 if o.flip_y else 0x23),"Hat Pin contact",o)
 	elif (ac.x<oc.x and o.flip_x) or (ac.x>oc.x and not o.flip_x):
 		if sid:
-			e.face(a,o.flip_x)
+			if a.flip_x == o.flip_x:
+				# 32F3:3DF1 rebuilds the current frame as soon as Sid turns.
+				e.face(a, not o.flip_x)
+				if e.world != null:
+					e.world.frame_geometry(a)
 			e.set_vx(a,0)
 			e.set_vy(a,0)
 			e.request(a,0xf,"Hat Pin side",o)

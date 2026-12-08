@@ -3,6 +3,24 @@ var Godot=(()=>{var _scriptName=globalThis.document?.currentScript?.src;return a
 // A completion callback allows the importer to report that the player's files
 // survived a real IndexedDB commit before offering to leave or close the tab.
 (() => {
+    // Let MEMFS own the preloader's downloaded PCK buffer. The CD player
+    // shares that same buffer and creates a Blob for just the active track.
+    if (window.ftoonsPackedCD) {
+        let media;
+        const copy = GodotFS.copy_to_fs.bind(GodotFS);
+        GodotFS.copy_to_fs = (path, buffer) => {
+            if (path !== "/full_media.pck") return copy(path, buffer);
+            media = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+            FS.writeFile(path, media, { canOwn: true });
+        };
+        window.ftoonsReadCDTrack = (offset, length) => {
+            if (!media || offset < 0 || length <= 0 || offset + length > media.length) return null;
+            const data = media.subarray(offset, offset + length);
+            if (data[0] !== 0x66 || data[1] !== 0x4c || data[2] !== 0x61 || data[3] !== 0x43) return null;
+            return new Blob([data], { type: "audio/flac" });
+        };
+    }
+
     const flush = GodotFS.sync.bind(GodotFS);
     let tail = Promise.resolve();
     let queued = null;

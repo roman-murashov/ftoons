@@ -12,7 +12,8 @@ static func frame(runner: SimulationRunner, p: SimulationState.SimPart) -> Rect2
 	return Rect2i(RopePhysics.xy(p) + bounds.position, bounds.size)
 
 static func edges(runner: SimulationRunner, p: SimulationState.SimPart) -> Array:
-	var shape := runner.world_physics.collider(p.definition,p)
+	var construction := runner.state.tick==0 and not runner.state.running
+	var shape := runner.world_physics.collider(p.definition,p,construction)
 	var points: Array = shape.points
 	var count := int(shape.point_count)
 	var result: Array = []
